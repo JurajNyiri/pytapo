@@ -39,14 +39,28 @@ RELOGIN_RETRY_DELAY_SECONDS = 2
 
 def _lockoutSeconds(response):
     """Seconds left on a login lockout, if the camera reported one."""
+    result = response.get("result")
     for holder in (
         response.get("error_info"),
         response.get("data"),
-        (response.get("result") or {}).get("data"),
+        result,
+        result.get("data") if isinstance(result, dict) else None,
     ):
         if isinstance(holder, dict) and int(holder.get("sec_left") or 0) > 0:
             return int(holder["sec_left"])
     return 0
+
+
+def _raiseIfLoginFailed(response, stage):
+    """Raise a lockout or TpapError if a login step did not succeed."""
+    error_code = response.get("error_code")
+    if "result" not in response or (error_code is not None and error_code != 0):
+        secondsLeft = _lockoutSeconds(response)
+        if secondsLeft:
+            raise Exception(
+                f"Temporary Suspension: Try again in {secondsLeft} seconds"
+            )
+        raise TpapError(error_code, f"{stage} failed")
 
 
 class TpapError(Exception):
@@ -271,8 +285,7 @@ class Tpap:
                 "passcode_type": "userpw",
             }
         )
-        if "result" not in register:
-            raise TpapError(register.get("error_code"), "pake_register failed")
+        _raiseIfLoginFailed(register, "pake_register")
         result = register["result"]
         credential = apply_extra_crypt(passcode, result.get("extra_crypt"))
         client = Spake2pClient(
@@ -285,13 +298,7 @@ class Tpap:
                 "user_confirm": base64.b64encode(client.user_confirm).decode(),
             }
         )
-        if "result" not in share:
-            secondsLeft = _lockoutSeconds(share)
-            if secondsLeft:
-                raise Exception(
-                    f"Temporary Suspension: Try again in {secondsLeft} seconds"
-                )
-            raise TpapError(share.get("error_code"), "pake_share failed")
+        _raiseIfLoginFailed(share, "pake_share")
         shareResult = share["result"]
         if not client.device_confirm_ok(base64.b64decode(shareResult["dev_confirm"])):
             raise TpapError(None, "device confirmation mismatch")
