@@ -258,7 +258,7 @@ class Convert:
                         "-c:a",
                         "aac",
                         "-map",
-                        "0:v",
+                        "0:v:u",
                         "-map",
                         "1:a:0",
                         tempOutputLocation,
