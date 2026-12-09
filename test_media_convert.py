@@ -601,3 +601,33 @@ def test_file_io_limit_release_between_cancel_and_resume():
         await limit.acquire()  # the slot is usable again
 
     asyncio.run(run())
+
+
+def _ffmpeg_args_of_save(monkeypatch, tmp_path, audio):
+    import pytapo.media_stream.convert as convert_module
+
+    seen = []
+
+    async def fake_run(args, capture=False):
+        seen.append(list(args))
+        open(args[-1], "wb").close()
+        return 0, b""
+
+    monkeypatch.setattr(convert_module, "_run_process", fake_run)
+    c = Convert()
+    c.write(b"\x47" * 188, audio)
+    asyncio.run(c.save(str(tmp_path / "out.mp4"), 10))
+    return seen[0]
+
+
+def test_save_takes_g711_from_its_own_file(monkeypatch, tmp_path):
+    args = _ffmpeg_args_of_save(monkeypatch, tmp_path, b"\x00" * 160)
+    assert args.count("-i") == 2 and args[args.index("-map", args.index("0:v")) + 1] == "1:a:0"
+
+
+def test_save_takes_other_audio_from_the_stream_itself(monkeypatch, tmp_path):
+    # A camera whose audio is no G.711 (the D235 doorbell: Opus in a private stream, type 0x06) leaves the audio file
+    # empty: the audio comes from the MPEG-TS itself, if it has any.
+    args = _ffmpeg_args_of_save(monkeypatch, tmp_path, b"")
+    assert args.count("-i") == 1
+    assert args[args.index("-map", args.index("0:v")) + 1] == "0:a?"
