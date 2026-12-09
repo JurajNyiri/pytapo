@@ -631,3 +631,10 @@ def test_save_takes_other_audio_from_the_stream_itself(monkeypatch, tmp_path):
     args = _ffmpeg_args_of_save(monkeypatch, tmp_path, b"")
     assert args.count("-i") == 1
     assert args[args.index("-map", args.index("0:v")) + 1] == "0:a?"
+    # its timestamps can jump (D235): laid out by sample count, like G.711
+    assert args[args.index("-af") + 1] == "asetpts=N/SR/TB"
+
+
+def test_save_keeps_g711_timing_unfiltered(monkeypatch, tmp_path):
+    args = _ffmpeg_args_of_save(monkeypatch, tmp_path, b"\x00" * 160)
+    assert "-af" not in args

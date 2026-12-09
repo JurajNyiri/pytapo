@@ -244,6 +244,7 @@ class Convert:
                         tempAudioFileLocation,
                     ]
                     audio_map = "1:a:0"
+                    audio_filter = []
                 else:
                     # No G.711 in the stream: a camera that sends its audio in
                     # another form (the D235 doorbell: Opus in a private stream,
@@ -251,6 +252,12 @@ class Convert:
                     # a recording without any audio working.
                     audio_input = []
                     audio_map = "0:a?"
+                    # The D235's audio timestamps can jump by several seconds
+                    # while its video runs on, which put the audio seconds
+                    # behind the picture. Like the G.711 above (raw, without
+                    # timestamps), the audio is laid out gaplessly from the
+                    # start by its sample count.
+                    audio_filter = ["-af", "asetpts=N/SR/TB"]
                 args = [
                     "ffmpeg",
                     "-ss",
@@ -269,6 +276,7 @@ class Convert:
                     "copy",
                     "-c:a",
                     "aac",
+                    *audio_filter,
                     "-map",
                     "0:v",
                     "-map",
