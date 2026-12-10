@@ -321,6 +321,38 @@ def test_lockout_reports_temporary_suspension():
         t._sendSync({"method": "getDeviceInfo", "params": {}})
 
 
+def test_pake_register_lockout_reports_temporary_suspension():
+    camera = FakeCamera("right pw")
+    camera._register = lambda body: FakeResponse(
+        {"error_code": -40404, "result": {"sec_left": 166}}
+    )
+    t = make_transport(camera, cloud_password="right pw")
+    with pytest.raises(
+        Exception, match="^Temporary Suspension: Try again in 166 seconds$"
+    ):
+        t._sendSync({"method": "getDeviceInfo", "params": {}})
+
+
+def test_pake_register_nonzero_error_code_raises_tpap_error():
+    camera = FakeCamera("right pw")
+    camera._register = lambda body: FakeResponse({"error_code": -40209, "result": {}})
+    t = make_transport(camera, cloud_password="right pw")
+    with pytest.raises(TpapError, match="error_code=-40209 pake_register failed"):
+        t._sendSync({"method": "getDeviceInfo", "params": {}})
+
+
+def test_pake_share_result_sec_left_reports_temporary_suspension():
+    camera = FakeCamera("right pw")
+    camera._share = lambda body: FakeResponse(
+        {"error_code": -40404, "result": {"sec_left": 90}}
+    )
+    t = make_transport(camera, cloud_password="wrong pw")
+    with pytest.raises(
+        Exception, match="^Temporary Suspension: Try again in 90 seconds$"
+    ):
+        t._sendSync({"method": "getDeviceInfo", "params": {}})
+
+
 def test_uses_cloud_password_not_camera_account():
     t = Tpap("192.0.2.1", 443, "admin", "camera-account-pw", cloudPassword="cloud pw")
     assert t.password == "cloud pw"
