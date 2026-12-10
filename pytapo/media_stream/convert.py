@@ -231,17 +231,9 @@ class Convert:
                 async with aiofiles.open(tempAudioFileLocation, "wb") as file:
                     await file.write(self.audioWriter.getvalue())
 
-                args = (
-                    [
-                        "ffmpeg",
-                        "-ss",
-                        "00:00:00",
-                        "-f",
-                        "mpegts",
-                        "-protocol_whitelist",
-                        "file",
-                        "-i",
-                        tempVideoFileLocation,
+                if self.audioWriter.getbuffer().nbytes:
+                    # G.711 taken out of the stream (0x90/0x91): its own input
+                    audio_input = [
                         "-f",
                         audio_format,
                         "-ar",
@@ -250,20 +242,47 @@ class Convert:
                         "file",
                         "-i",
                         tempAudioFileLocation,
-                        "-t",
-                        str(datetime.timedelta(seconds=fileLength)),
-                        "-y",
-                        "-c:v",
-                        "copy",
-                        "-c:a",
-                        "aac",
-                        "-map",
-                        "0:v:u",
-                        "-map",
-                        "1:a:0",
-                        tempOutputLocation,
                     ]
-                )
+                    audio_map = "1:a:0"
+                    audio_filter = []
+                else:
+                    # No G.711 in the stream: a camera that sends its audio in
+                    # another form (the D235 doorbell: Opus in a private stream,
+                    # stream type 0x06) has it in the MPEG-TS itself. "?" keeps
+                    # a recording without any audio working.
+                    audio_input = []
+                    audio_map = "0:a?"
+                    # The D235's audio timestamps can jump by several seconds
+                    # while its video runs on, which put the audio seconds
+                    # behind the picture. Like the G.711 above (raw, without
+                    # timestamps), the audio is laid out gaplessly from the
+                    # start by its sample count.
+                    audio_filter = ["-af", "asetpts=N/SR/TB"]
+                args = [
+                    "ffmpeg",
+                    "-ss",
+                    "00:00:00",
+                    "-f",
+                    "mpegts",
+                    "-protocol_whitelist",
+                    "file",
+                    "-i",
+                    tempVideoFileLocation,
+                    *audio_input,
+                    "-t",
+                    str(datetime.timedelta(seconds=fileLength)),
+                    "-y",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac",
+                    *audio_filter,
+                    "-map",
+                    "0:v:u",
+                    "-map",
+                    audio_map,
+                    tempOutputLocation,
+                ]
                 returncode, _ = await _run_process(args)
                 if returncode != 0:
                     raise subprocess.CalledProcessError(returncode, args)
