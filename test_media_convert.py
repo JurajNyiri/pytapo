@@ -622,7 +622,8 @@ def _ffmpeg_args_of_save(monkeypatch, tmp_path, audio):
 
 def test_save_takes_g711_from_its_own_file(monkeypatch, tmp_path):
     args = _ffmpeg_args_of_save(monkeypatch, tmp_path, b"\x00" * 160)
-    assert args.count("-i") == 2 and args[args.index("-map", args.index("0:v")) + 1] == "1:a:0"
+    assert args.count("-i") == 2
+    assert args[args.index("-map") : -1] == ["-map", "0:v:u", "-map", "1:a:0"]
 
 
 def test_save_takes_other_audio_from_the_stream_itself(monkeypatch, tmp_path):
@@ -630,7 +631,7 @@ def test_save_takes_other_audio_from_the_stream_itself(monkeypatch, tmp_path):
     # empty: the audio comes from the MPEG-TS itself, if it has any.
     args = _ffmpeg_args_of_save(monkeypatch, tmp_path, b"")
     assert args.count("-i") == 1
-    assert args[args.index("-map", args.index("0:v")) + 1] == "0:a?"
+    assert args[args.index("-map") : -1] == ["-map", "0:v:u", "-map", "0:a?"]
     # its timestamps can jump (D235): laid out by sample count, like G.711
     assert args[args.index("-af") + 1] == "asetpts=N/SR/TB"
 

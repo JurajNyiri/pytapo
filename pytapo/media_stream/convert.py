@@ -278,7 +278,7 @@ class Convert:
                     "aac",
                     *audio_filter,
                     "-map",
-                    "0:v",
+                    "0:v:u",
                     "-map",
                     audio_map,
                     tempOutputLocation,
