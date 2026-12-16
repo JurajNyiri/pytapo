@@ -1,6 +1,7 @@
 #
 # Author: See contributors at https://github.com/JurajNyiri/pytapo/graphs/contributors
 #
+import base64
 import json
 import requests
 import uuid
@@ -394,6 +395,54 @@ class Tapo:
                 if timeReturned:
                     self.timeCorrection = nowTS - currentTime["timestamp"]
         return self.timeCorrection
+
+    def searchFacesInfo(self):
+        """Read local gallery metadata (including names), not face images."""
+        query = {
+            "update_time": 0,
+            "strategy": "select",
+            "face_id": [],
+            "tag": [],
+            "trans_limit": 50,
+            "sort_by": "fresh_time",
+        }
+        result = self.executeFunction(
+            "searchFacesInfo", {"face_detection": {"search_faces_info": query}}
+        )
+        return result["face_detection"]["search_faces_info_result"]
+
+    def getFaceDetectionStatistics(self, faceIds, startUtcDay, endUtcDay):
+        """Read hourly counts for an inclusive range of UTC days since epoch."""
+        days = endUtcDay - startUtcDay + 1
+        if not 1 <= days <= 31:
+            raise ValueError("Request between 1 and 31 days at a time")
+        # One zeroed 16-bit cache serial per day requests a full refresh.
+        serials = base64.b64encode(bytes(2 * days)).decode("ascii")
+        faces = [{"face_id": faceId, "serial_num_array": serials} for faceId in faceIds]
+        if not faces:
+            return []
+        query = {
+            "get_inactive_data": False,
+            "last_face_id": 0,
+            "last_utc_day": 0,
+            "start_utc_day": startUtcDay,
+            "end_utc_day": endUtcDay,
+            "search_faces": faces,
+        }
+        result = self.executeFunction(
+            "getFaceDetectionStatistics",
+            {"face_detection": {"get_face_detection_statistics": query}},
+        )
+        rows = result["face_detection"]["get_fd_statistic_results"]["fd_statistics"]
+        # C560WS 1.1.12 can repeat yesterday's hours in today's bucket.
+        for row in rows:
+            for day in row["appearance_results"]:
+                day["data_per_hour"] = [
+                    hour
+                    for hour in day["data_per_hour"]
+                    if int(hour["time_hour"]) // 24 == int(day["utc_day"])
+                ]
+        return rows
 
     def getEvents(self, startTime=False, endTime=False):
         timeCorrection = self.getTimeCorrection()
