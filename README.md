@@ -62,6 +62,16 @@ Some newer firmware (for example Tapo C200 5.0 on 1.4.6) no longer accepts that 
 tapo = Tapo(host, "admin", password, cloudPassword=cloud_password)
 ```
 
+## Local face recognition (C560WS)
+
+`tapo.searchFacesInfo()` returns gallery metadata, not images. Treat labels
+and IDs as private. Check `total_num` against `len(faces_infos)` before assuming
+all profiles were returned. For hourly counts, pass the selected `face_id` values
+to `tapo.getFaceDetectionStatistics(ids, first_day, last_day)` (inclusive UTC
+days since 1970-01-01, up to 31 per call). These are historical statistics, not
+live arrivals. Firmware 1.1.12 can repeat hours under a different UTC day;
+the method drops those misplaced entries. No polling is enabled by default.
+
 ## Downloading Recordings
 
 Integration supports downloading recordings saved on camera's SD card.
