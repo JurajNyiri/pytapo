@@ -6,6 +6,7 @@ Protocol reference: https://github.com/AlexxIT/go2rtc/tree/master/pkg/tapo
 import asyncio
 import json
 import logging
+import math
 
 from ._utils import StreamType
 
@@ -28,6 +29,23 @@ def _psi_packet(pid, section):
     packet = bytes((0x47, 0x40 | (pid >> 8), pid & 0xFF, 0x10, 0))
     packet += section + crc.to_bytes(4, "big")
     return packet.ljust(188, b"\xff")
+
+
+def _validated_lead_in_seconds(value) -> float:
+    """Return value as a finite number of seconds in (0, 10], or raise ValueError.
+
+    Bools and non-numbers are rejected so the value can be safely interpolated
+    into the ffmpeg argument list. The 10 s upper bound is an estimate, not a
+    hard camera limit: the default lead-in is 1 s and measurements on a C425
+    put the speaker warm-up between 1 and 2 s, so longer values are either
+    unnecessary or defeat the purpose of the playback.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("lead_in_seconds must be a number in (0, 10]")
+    seconds = float(value)
+    if not math.isfinite(seconds) or not 0 < seconds <= 10:
+        raise ValueError("lead_in_seconds must be a finite number in (0, 10]")
+    return seconds
 
 
 class Talk:
@@ -160,14 +178,20 @@ class Talk:
         await self.session.send_audio(bytes(packets), self.session_id)
         self._samples += len(audio)
 
-    async def play(self, source, *, ffmpeg="ffmpeg"):
+    async def play(self, source, *, ffmpeg="ffmpeg", lead_in_seconds: float = 1):
         """Decode a file or URL with FFmpeg and send it at its playback rate.
 
         Call inside an open Talk context. Cancelling playback stops FFmpeg;
         the context manager owns the speaker connection.
+
+        lead_in_seconds: silence prepended before the source audio, in seconds
+        (default 1). Must be a finite number in (0, 10]. Some cameras need a
+        longer lead-in before the speaker delivers audio; on a battery-powered
+        C425, 1 s clipped the start of playback and 2 s played the full message.
         """
         if self.session_id is None:
             raise RuntimeError("Talk session is not open")
+        lead_in_ms = round(_validated_lead_in_seconds(lead_in_seconds) * 1000)
         loop = asyncio.get_running_loop()
         debug = logger.isEnabledFor(logging.DEBUG)
         started_at = loop.time()
@@ -179,7 +203,8 @@ class Talk:
                 "-rw_timeout", "10000000", "-i", source,
                 "-vn", "-sn", "-dn",
                 # Give the camera speaker time to start before the clip.
-                "-af", "adelay=1000:all=1", "-ac", "1", "-ar", str(_SAMPLE_RATE),
+                "-af", f"adelay={lead_in_ms}:all=1",
+                "-ac", "1", "-ar", str(_SAMPLE_RATE),
                 "-c:a", "pcm_alaw", "-f", "alaw", "pipe:1",
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
