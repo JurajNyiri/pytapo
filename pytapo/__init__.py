@@ -444,6 +444,48 @@ class Tapo:
                 ]
         return rows
 
+    def searchFaceDetectionVideos(
+        self, faceId, startTime, endTime, startIndex=0, endIndex=19, retry=False
+    ):
+        """List recorded detections of one face; times are camera UTC seconds."""
+        query = {
+            "face_id": faceId,
+            "start_time": startTime,
+            "end_time": endTime,
+            "start_index": startIndex,
+            "end_index": endIndex,
+            "id": self.getUserID(),
+        }
+        try:
+            result = self.executeFunction(
+                "doSearchFaceDetectionVideo",
+                {"playback": {"action_search_face_detection_video": query}},
+            )
+        except Exception as err:
+            # user ID expired, get a new one
+            if retry is False and (
+                ERROR_CODES["-71103"] in str(err) or ERROR_CODES["-71105"] in str(err)
+            ):
+                self.getUserID(True)
+                return self.searchFaceDetectionVideos(
+                    faceId, startTime, endTime, startIndex, endIndex, True
+                )
+            raise
+        search = result["playback"]["action_search_face_detection_video"]
+        return search["search_face_detection_video_result"]
+
+    def getFaceDetectionConfig(self):
+        result = self.executeFunction(
+            "getFaceDetectionConfig", {"face_detection": {"name": ["detection"]}}
+        )
+        return result["face_detection"]["detection"]
+
+    def getFaceNotificationConfig(self):
+        result = self.executeFunction(
+            "getFaceNotificationConfig", {"face_detection": {"notify_list": {}}}
+        )
+        return result["face_detection"]["notify_list"]
+
     def getEvents(self, startTime=False, endTime=False):
         timeCorrection = self.getTimeCorrection()
         if timeCorrection is False:
