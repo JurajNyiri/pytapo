@@ -9,6 +9,16 @@ class AsyncHandler:
         self._lock = threading.RLock()
         pass
 
+    def executeAndClose(self, job, *args):
+        """Run job, then close our loop. The next job opens a new one."""
+        with self._lock:
+            try:
+                return self.executeAsyncExecutorJob(job, *args)
+            finally:
+                if self._loop is not None and not self._loop.is_running():
+                    self._loop.close()
+                    self._loop = None
+
     def executeAsyncExecutorJob(self, job, *args):
         if self.hass is None:
             # reuse a dedicated loop so kasa aiohttp sessions stay alive between calls

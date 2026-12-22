@@ -247,7 +247,7 @@ class Tapo:
             )
 
     def close(self):
-        return self.asyncHandler.executeAsyncExecutorJob(self.transport.close)
+        return self.asyncHandler.executeAndClose(self.transport.close)
 
     def performRequest(self, requestData, loginRetryCount=0):
         self.asyncHandler.executeAsyncExecutorJob(self.transport.authenticate)
@@ -301,7 +301,8 @@ class Tapo:
                     or responseJSON["error_code"] == -1
                 )
             ) and loginRetryCount < MAX_LOGIN_RETRIES:
-                self.close()
+                # drop the session only, the event loop is still needed
+                self.asyncHandler.executeAsyncExecutorJob(self.transport.close)
                 return self.performRequest(requestData, loginRetryCount + 1)
             else:
                 raise Exception(
