@@ -1684,6 +1684,27 @@ class Tapo:
             else:
                 raise err
 
+    def getLastRecording(self, start_time=None):
+        """Return the newest recording of the last 24 hours, or None.
+
+        Times are in the camera's clock, like in getRecordingsUTC. Pass start_time,
+        for example the endTime of the last known recording, to search a shorter period.
+        """
+        timeCorrection = self.getTimeCorrection()
+        if timeCorrection is False:
+            raise Exception("Failed to get correct camera time.")
+        end_time = int(datetime.now().timestamp()) - timeCorrection
+        # Cameras reject searches over several days (PLAYBACK_SEARCH_FAILED).
+        earliest = end_time - 24 * 60 * 60
+        start_time = earliest if start_time is None else max(start_time, earliest)
+        # Results come oldest first, there is no known search for only the newest.
+        recordings = [
+            recording
+            for result in self.getRecordingsUTC(start_time, end_time)
+            for recording in result.values()
+        ]
+        return max(recordings, key=lambda r: int(r["endTime"]), default=None)
+
     def getRecordings(self, date, start_index=0, end_index=999999999, retry=False):
         if self.childID is not None:
             date_object = datetime.strptime(date, "%Y%m%d")
