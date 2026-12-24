@@ -1,5 +1,8 @@
 RETRY_BACKOFF_SECONDS = 1
 TRANSIENT_REQUEST_RETRIES = 1
+# Some cameras (e.g. C220 2.0) reset a long-lived HTTPS connection and then refuse
+# new ones for about 9 seconds. These waits add up to 15 seconds.
+CONNECTION_REFUSED_BACKOFF_SECONDS = (1, 2, 4, 8)
 
 RETRYABLE_ERROR_CODES = {
     1002,  # TRANSPORT_NOT_AVAILABLE_ERROR
