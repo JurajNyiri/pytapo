@@ -14,6 +14,7 @@ from ...asyncHandler import AsyncHandler
 from .const import (
     RETRY_BACKOFF_SECONDS,
     TRANSIENT_REQUEST_RETRIES,
+    CONNECTION_REFUSED_BACKOFF_SECONDS,
     RETRYABLE_ERROR_CODES,
     AUTH_ERROR_CODES,
 )
@@ -72,6 +73,9 @@ class pyTapo:
         )
         self.session = False
         self.isSecureConnectionCached = None
+        # kept across session clears: only a camera that has already answered
+        # is waited for when it refuses connections
+        self._hasConnected = False
         self._send_lock = None
         self._send_lock_loop = None
         self._send_lock_owner = None
@@ -329,6 +333,23 @@ class pyTapo:
         )
         return any(marker in err_str for marker in transient_markers)
 
+    def _isConnectionRefused(self, err):
+        if not isinstance(err, requests.ConnectionError):
+            return False
+        pending, seen = [err], set()
+        while pending:
+            current = pending.pop()
+            if not isinstance(current, BaseException) or id(current) in seen:
+                continue
+            if isinstance(current, ConnectionRefusedError):
+                return True
+            seen.add(id(current))
+            pending.extend(
+                [current.__cause__, current.__context__, *current.args]
+            )
+            pending.append(getattr(current, "reason", None))
+        return False
+
     def _resetHttpSession(self):
         if self.reuseSession and self.session not in (False, None):
             try:
@@ -337,7 +358,9 @@ class pyTapo:
                 self.debugLog(f"Failed to close session during reset: {err}")
             self.session = False
 
-    def _request(self, method, url, transientRetryCount=0, **kwargs):
+    def _request(
+        self, method, url, transientRetryCount=0, refusedRetryCount=0, **kwargs
+    ):
         if self.session is False and self.reuseSession is True:
             self.session = requests.session()
             self.session.mount("https://", TlsAdapter())
@@ -410,9 +433,28 @@ class pyTapo:
                     method,
                     url,
                     transientRetryCount=transientRetryCount,
+                    refusedRetryCount=refusedRetryCount,
+                    **kwargs,
+                )
+            # a refused request never reached the camera, so it is safe to resend
+            if (
+                self._hasConnected
+                and refusedRetryCount < len(CONNECTION_REFUSED_BACKOFF_SECONDS)
+                and self._isConnectionRefused(err)
+            ):
+                delay = CONNECTION_REFUSED_BACKOFF_SECONDS[refusedRetryCount]
+                self.debugLog(f"Connection refused, retrying in {delay}s.")
+                self._resetHttpSession()
+                time.sleep(delay)
+                return self._request(
+                    method,
+                    url,
+                    transientRetryCount=transientRetryCount,
+                    refusedRetryCount=refusedRetryCount + 1,
                     **kwargs,
                 )
             raise
+        self._hasConnected = True
         self.debugLog(f"Response status code: {response.status_code}")
         try:
             loadJson = json.loads(response.text)
