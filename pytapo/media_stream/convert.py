@@ -159,13 +159,17 @@ def _remove_file(name):
 
 
 class Convert:
-    def __init__(self):
-        missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
+    def __init__(self, *, require_ffmpeg=True):
+        # ffprobe measures the recording; only ffmpeg remuxing needs ffmpeg
+        required = ("ffmpeg", "ffprobe") if require_ffmpeg else ("ffprobe",)
+        missing = [name for name in required if shutil.which(name) is None]
         if missing:
             raise RuntimeError(
                 "Required executable(s) not found on PATH: "
                 + ", ".join(missing)
-                + ". Install FFmpeg with both ffmpeg and ffprobe available on PATH."
+                + ". Install FFmpeg with "
+                + " and ".join(required)
+                + " available on PATH."
             )
         self.stream = None
         self.writer = io.BytesIO()
