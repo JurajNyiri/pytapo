@@ -202,7 +202,7 @@ class Downloader:
                 }
                 downloading = False
             else:
-                convert = Convert()
+                convert = Convert(require_ffmpeg=self._saveMethod == "ffmpeg")
                 if self.audio_sample_rate is None:
                     self.audio_sample_rate = await self._get_audio_sample_rate()
                 mediaSession = self.tapo.getMediaSession(StreamType.Download)

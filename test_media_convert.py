@@ -8,6 +8,8 @@ import os
 import stat
 import sys
 import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -639,3 +641,44 @@ def test_save_takes_other_audio_from_the_stream_itself(monkeypatch, tmp_path):
 def test_save_keeps_g711_timing_unfiltered(monkeypatch, tmp_path):
     args = _ffmpeg_args_of_save(monkeypatch, tmp_path, b"\x00" * 160)
     assert "-af" not in args
+
+
+def test_download_ts_with_only_ffprobe(fake_ffmpeg, monkeypatch):
+    # raw MPEG-TS is saved as received, so ffmpeg itself is not needed
+    bindir = fake_ffmpeg / "bin"
+    (bindir / "ffmpeg").unlink()
+    monkeypatch.setenv("PATH", str(bindir))
+    data = b"\x47" + bytes(range(187))
+
+    async def transceive(payload):
+        yield SimpleNamespace(
+            mimetype="video/mp2t",
+            plaintext=data,
+            audioPayload=b"",
+            audioPayloadType=None,
+        )
+        yield SimpleNamespace(
+            mimetype="application/json",
+            plaintext=b'{"type":"notification","params":'
+            b'{"event_type":"stream_status","status":"finished"}}',
+        )
+
+    camera = MagicMock(playerID="x")
+    camera.getUserID.return_value = 1
+    camera.getAudioConfig.return_value = {}
+    camera.getMediaSession.return_value.transceive.side_effect = transceive
+    download = Downloader(
+        camera, 1, 14, 0, str(fake_ffmpeg), fileName="clip.ts", output="ts"
+    )
+    asyncio.run(download.downloadFile())
+    assert (fake_ffmpeg / "clip.ts").read_bytes() == data
+
+
+@pytest.mark.parametrize("output, missing", [("mp4", "ffmpeg"), ("ts", "ffprobe")])
+def test_download_requires_executable(fake_ffmpeg, monkeypatch, output, missing):
+    bindir = fake_ffmpeg / "bin"
+    (bindir / missing).unlink()
+    monkeypatch.setenv("PATH", str(bindir))
+    download = Downloader(MagicMock(), 1, 14, 0, str(fake_ffmpeg), output=output)
+    with pytest.raises(RuntimeError, match="not found on PATH: " + missing):
+        asyncio.run(download.downloadFile())
