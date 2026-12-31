@@ -5,7 +5,11 @@ import logging
 import random
 import warnings
 import urllib.parse
-from ..const import EncryptionMethod, CONNECTION_TIMEOUT
+from ..const import (
+    CONNECTION_TIMEOUT,
+    DEFAULT_SUPER_SECRET_KEY,
+    EncryptionMethod,
+)
 from asyncio import StreamReader, StreamWriter, Task, Queue
 from json import JSONDecodeError
 from typing import Optional, Mapping, Generator, MutableMapping
@@ -45,7 +49,7 @@ class HttpMediaSession:
         self.ip = ip
         self.window_size = window_size
         self.cloud_password = cloud_password
-        self.super_secret_key = super_secret_key
+        self.super_secret_key = super_secret_key or DEFAULT_SUPER_SECRET_KEY
         # Keep the transport-provided value as a fallback/API value, but do not
         # hash the media password yet. Port 8800 advertises its own preferred
         # hashing scheme in WWW-Authenticate.
@@ -146,85 +150,16 @@ class HttpMediaSession:
             _, status_code, _ = parse_http_response(res_line)
             res_headers = parse_http_headers(headers_block)
 
-            self._auth_data = {
-                i[0].strip().replace('"', ""): i[1].strip().replace('"', "")
-                for i in (
-                    j.split("=")
-                    for j in res_headers["WWW-Authenticate"].split(" ", 1)[1].split(",")
+            # A camera set up without a TP-Link account sends no challenge and
+            # accepts the session at once.
+            if "WWW-Authenticate" in res_headers:
+                res_headers = await self._answer_challenge(
+                    req_line, headers, res_headers, encryption_method
                 )
-            }
-            self._auth_data.update(
-                {
-                    "username": self.username,
-                    "cnonce": generate_nonce(24).decode(),
-                    "nc": "00000001",
-                    "qop": "auth",
-                }
-            )
-
-            # Control transport and media authentication are independent. In
-            # particular, a TPAP/V4 camera can still advertise encrypt_type="3"
-            # on port 8800. Select the hash from the media challenge itself.
-            self.encryptionMethod = (
-                encryption_method
-                if encryption_method is not None
-                else self._get_media_encryption_method(self._auth_data)
-            )
-            self.hashed_password = pwd_digest(
-                self.cloud_password.encode(), self.encryptionMethod
-            ).decode()
-            logger.debug(
-                "Media stream password hashing method: %s",
-                self.encryptionMethod,
-            )
-
-            challenge1 = hashlib.md5(
-                ":".join(
-                    (self.username, self._auth_data["realm"], self.hashed_password)
-                ).encode()
-            ).hexdigest()
-            challenge2 = hashlib.md5(b"POST:/stream").hexdigest()
-
-            self._auth_data["response"] = hashlib.md5(
-                b":".join(
-                    (
-                        challenge1.encode(),
-                        self._auth_data["nonce"].encode(),
-                        self._auth_data["nc"].encode(),
-                        self._auth_data["cnonce"].encode(),
-                        self._auth_data["qop"].encode(),
-                        challenge2.encode(),
-                    )
-                )
-            ).hexdigest()
-
-            self._authorization = (
-                'Digest username="{username}",realm="{realm}"'
-                ',uri="/stream",algorithm=MD5,'
-                'nonce="{nonce}",nc={nc},cnonce="{cnonce}",qop={qop},'
-                'response="{response}",opaque="{opaque}"'.format(
-                    **self._auth_data
-                ).encode()
-            )
-            headers[b"Authorization"] = self._authorization
-
-            logger.debug("Authentication data retrieved")
-
-            # Step two: start actual communication
-            await self._send_http_request(req_line, headers)
-
-            # Ensure the request was successful
-            data = await self._reader.readuntil(b"\r\n\r\n")
-            res_line, headers_block = data.split(b"\r\n", 1)
-            logger.debug("Before parsing http response")
-            logger.debug(res_line)
-            _, status_code, _ = parse_http_response(res_line)
-            logger.debug("After parsing http response")
-            if status_code != 200:
+            elif status_code != 200:
                 raise HttpStatusCodeException(status_code)
 
             # Parse important HTTP headers
-            res_headers = parse_http_headers(headers_block)
             if "Key-Exchange" not in res_headers:
                 raise KeyExchangeMissingException
 
@@ -274,6 +209,86 @@ class HttpMediaSession:
                 pass
             self._started = False
             raise
+
+    async def _answer_challenge(
+        self, req_line, headers, res_headers, encryption_method
+    ):
+        """Answer the digest challenge and return the headers of the response."""
+        self._auth_data = {
+            i[0].strip().replace('"', ""): i[1].strip().replace('"', "")
+            for i in (
+                j.split("=")
+                for j in res_headers["WWW-Authenticate"].split(" ", 1)[1].split(",")
+            )
+        }
+        self._auth_data.update(
+            {
+                "username": self.username,
+                "cnonce": generate_nonce(24).decode(),
+                "nc": "00000001",
+                "qop": "auth",
+            }
+        )
+
+        # Control transport and media authentication are independent. In
+        # particular, a TPAP/V4 camera can still advertise encrypt_type="3"
+        # on port 8800. Select the hash from the media challenge itself.
+        self.encryptionMethod = (
+            encryption_method
+            if encryption_method is not None
+            else self._get_media_encryption_method(self._auth_data)
+        )
+        self.hashed_password = pwd_digest(
+            self.cloud_password.encode(), self.encryptionMethod
+        ).decode()
+        logger.debug(
+            "Media stream password hashing method: %s",
+            self.encryptionMethod,
+        )
+
+        challenge1 = hashlib.md5(
+            ":".join(
+                (self.username, self._auth_data["realm"], self.hashed_password)
+            ).encode()
+        ).hexdigest()
+        challenge2 = hashlib.md5(b"POST:/stream").hexdigest()
+
+        self._auth_data["response"] = hashlib.md5(
+            b":".join(
+                (
+                    challenge1.encode(),
+                    self._auth_data["nonce"].encode(),
+                    self._auth_data["nc"].encode(),
+                    self._auth_data["cnonce"].encode(),
+                    self._auth_data["qop"].encode(),
+                    challenge2.encode(),
+                )
+            )
+        ).hexdigest()
+
+        self._authorization = (
+            'Digest username="{username}",realm="{realm}"'
+            ',uri="/stream",algorithm=MD5,'
+            'nonce="{nonce}",nc={nc},cnonce="{cnonce}",qop={qop},'
+            'response="{response}",opaque="{opaque}"'.format(**self._auth_data).encode()
+        )
+        headers[b"Authorization"] = self._authorization
+
+        logger.debug("Authentication data retrieved")
+
+        # Step two: start actual communication
+        await self._send_http_request(req_line, headers)
+
+        # Ensure the request was successful
+        data = await self._reader.readuntil(b"\r\n\r\n")
+        res_line, headers_block = data.split(b"\r\n", 1)
+        logger.debug("Before parsing http response")
+        logger.debug(res_line)
+        _, status_code, _ = parse_http_response(res_line)
+        logger.debug("After parsing http response")
+        if status_code != 200:
+            raise HttpStatusCodeException(status_code)
+        return parse_http_headers(headers_block)
 
     async def _send_http_request(
         self, delimiter: bytes, headers: Mapping[bytes, bytes]
