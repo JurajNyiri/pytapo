@@ -131,6 +131,8 @@ ERROR_CODES = {
 }
 MAX_LOGIN_RETRIES = 1
 CONNECTION_TIMEOUT = 10
+# Media key of cameras set up without a TP-Link account, public since CVE-2022-37255.
+DEFAULT_SUPER_SECRET_KEY = "TPL075526460603"
 
 
 class EncryptionMethod:
