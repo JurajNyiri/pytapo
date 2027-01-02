@@ -2,12 +2,42 @@ import json
 import os
 import asyncio
 import subprocess
+import sys
+from array import array
+
+from rtp import PayloadType
+
 from ._utils import StreamType, media_output_path
 
 HLS_TIME = 1
 HLS_LIST_SIZE = 3
 HLS_FLAGS = "delete_segments+append_list"
 MAX_VIDEO_BUFFER = 8 * 1024 * 1024
+DEFAULT_AUDIO_RATE = 16000
+
+
+def _g711_samples(mulaw):
+    """16-bit sample of each G.711 code (ITU-T G.711)."""
+    samples = []
+    for code in range(256):
+        code ^= 0xFF if mulaw else 0x55
+        segment = (code & 0x70) >> 4
+        step = code & 0x0F
+        if mulaw:
+            sample = (((step << 3) + 0x84) << segment) - 0x84
+            samples.append(-sample if code & 0x80 else sample)
+        else:
+            sample = (step << 4) + 8
+            if segment:
+                sample = (sample + 0x100) << (segment - 1)
+            samples.append(sample if code & 0x80 else -sample)
+    return samples
+
+
+G711_SAMPLES = {
+    PayloadType.PCMA: _g711_samples(mulaw=False),
+    PayloadType.PCMU: _g711_samples(mulaw=True),
+}
 
 
 class Streamer:
@@ -64,6 +94,7 @@ class Streamer:
         self.audio_w = None
         self.audio_format = None
         self.audio_rate = None
+        self._audio_rate_reported = False
         self._ts_buffer = bytearray()
         self._audio_buffer = bytearray()
         self.ff_args = ff_args or {}
@@ -118,28 +149,31 @@ class Streamer:
         if self.audio_format is not None and self.audio_rate is not None:
             return
 
-        audio_format = "alaw"
-        audio_rate = 8000
+        # The codec is only known once the camera sends audio, after FFmpeg has
+        # started: FFmpeg gets decoded audio, always in the same format.
+        self.audio_format = "s16le"
+        self.audio_rate = DEFAULT_AUDIO_RATE
 
         try:
             loop = asyncio.get_event_loop()
             audio_config = await loop.run_in_executor(None, self.tapo.getAudioConfig)
             microphone = audio_config.get("audio_config", {}).get("microphone", {})
-            encode_type = str(microphone.get("encode_type", "")).lower()
-            if "ulaw" in encode_type:
-                audio_format = "mulaw"
-            elif "alaw" in encode_type:
-                audio_format = "alaw"
-
-            sampling_rate = microphone.get("sampling_rate")
-            if sampling_rate is not None:
-                audio_rate = int(sampling_rate) * 1000
+            self.audio_rate = int(microphone["sampling_rate"]) * 1000
+            self._audio_rate_reported = True
         except Exception:
-            # fall back to defaults if detection fails
+            # not reported: _decode_audio assumes the usual rate of the codec
             pass
 
-        self.audio_format = audio_format
-        self.audio_rate = audio_rate
+    def _decode_audio(self, data, payload_type):
+        """Decode G.711 to the PCM announced to FFmpeg."""
+        table = G711_SAMPLES[payload_type]
+        pcm = array("h", (table[code] for code in data))
+        if payload_type == PayloadType.PCMA and not self._audio_rate_reported:
+            # Same defaults as Convert: PCMU is 16kHz (newer firmware), PCMA 8kHz.
+            pcm = array("h", (sample for sample in pcm for _ in range(2)))
+        if sys.byteorder == "big":
+            pcm.byteswap()
+        return pcm.tobytes()
 
     async def start(self, stdout=subprocess.PIPE):
         outputPath = None
@@ -194,9 +228,9 @@ class Streamer:
                 "-analyzeduration",
                 "1",
                 "-f",
-                self.audio_format or "alaw",
+                self.audio_format,
                 "-ar",
-                f"{self.audio_rate or 8000}",
+                f"{self.audio_rate}",
                 "-i",
                 f"/dev/fd/{self.audio_r}",
                 "-map",
@@ -349,7 +383,9 @@ class Streamer:
                         # FFmpeg opens video before its separate raw-audio input.
                         # Supply both without blocking the event loop on a full pipe.
                         if resp.audioPayload:
-                            self._audio_buffer += resp.audioPayload
+                            self._audio_buffer += self._decode_audio(
+                                resp.audioPayload, resp.audioPayloadType
+                            )
                         size = len(self._audio_buffer) // 160 * 160
                         if size:
                             await self._write_audio(bytes(self._audio_buffer[:size]))
