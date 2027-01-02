@@ -3,12 +3,14 @@
 import asyncio
 import os
 import stat
+import struct
 import sys
 import threading
 import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+from rtp import PayloadType
 
 from pytapo.media_stream.downloaderv2 import DownloaderV2
 from pytapo.media_stream import downloaderv2
@@ -148,6 +150,7 @@ class AudioBurstSession:
         chunk = MagicMock(
             mimetype="video/mp2t",
             audioPayload=b"a" * 20000,
+            audioPayloadType=PayloadType.PCMU,
             plaintext=b"",
         )
         for _ in range(AUDIO_TOTAL_BYTES // 20000):
@@ -220,7 +223,35 @@ def test_streamer_audio_pipe_does_not_deadlock_event_loop(
     max_gap = asyncio.run(run())
     audio_bytes_file = fake_chattering_ffmpeg / "audio_bytes"
     assert max_gap < 3.0
-    assert int(audio_bytes_file.read_text()) == AUDIO_TOTAL_BYTES
+    assert int(audio_bytes_file.read_text()) == AUDIO_TOTAL_BYTES * 2  # 16-bit samples
+
+
+@pytest.mark.parametrize(
+    "config,payload_type,data,rate,samples",
+    [
+        # The codec of the stream counts, not the one of the configuration.
+        ({}, PayloadType.PCMU, b"\xff\x00\x80", 16000, [0, -32124, 32124]),
+        ({}, PayloadType.PCMA, b"\xd5\xaa", 16000, [8, 8, 32256, 32256]),
+        (
+            {"encode_type": "G711alaw", "sampling_rate": "16"},
+            PayloadType.PCMU,
+            b"\xff\x00",
+            16000,
+            [0, -32124],
+        ),
+        ({"sampling_rate": "8"}, PayloadType.PCMA, b"\x55\x2a", 8000, [-8, -32256]),
+    ],
+)
+def test_streamer_decodes_the_audio_codec_of_the_stream(
+    config, payload_type, data, rate, samples
+):
+    tapo = MagicMock()
+    tapo.getAudioConfig.return_value = {"audio_config": {"microphone": config}}
+    streamer = Streamer(tapo, includeAudio=True)
+    asyncio.run(streamer._init_audio_params())
+    assert (streamer.audio_format, streamer.audio_rate) == ("s16le", rate)
+    pcm = streamer._decode_audio(data, payload_type)
+    assert list(struct.unpack(f"<{len(pcm) // 2}h", pcm)) == samples
 
 
 def test_downloaderv2_audio_pipe_does_not_deadlock_event_loop(
